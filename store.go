@@ -211,9 +211,9 @@ type visitRow struct {
 	CountryCode    string  `json:"country_code"`
 	Region         string  `json:"region"`
 	City           string  `json:"city"`
-	Usage          string  `json:"usage"`
+	Usage          string  `json:"usage_zh"`
 	Registered     string  `json:"registered"`
-	RegisteredName string  `json:"registered_name"`
+	RegisteredName string  `json:"registered_zh"`
 	RegisteredCode string  `json:"registered_code"`
 	ASN            uint    `json:"asn"`
 	Org            string  `json:"org"`
@@ -317,6 +317,7 @@ type session struct {
 
 type visitLog struct {
 	db   *sql.DB
+	path string
 	mu   sync.Mutex
 	sess map[string]session
 }
@@ -335,7 +336,7 @@ func openVisitLog(path string) (*visitLog, error) {
 		db.Close()
 		return nil, err
 	}
-	return &visitLog{db: db, sess: map[string]session{}}, nil
+	return &visitLog{db: db, path: path, sess: map[string]session{}}, nil
 }
 
 func execSchema(db *sql.DB) error {
@@ -692,16 +693,23 @@ type statPoint struct {
 type statName struct {
 	Name  string `json:"name"`
 	Count int    `json:"count"`
+	K     string `json:"k"`
+	N     int    `json:"n"`
+	Label string `json:"label,omitempty"`
 }
 
 func (l *visitLog) Stats(start, end int64) (map[string]any, error) {
 	where := "WHERE ts>=? AND ts<?"
 	args := []any{start, end}
-	var total, uniq int
+	var total, uniq, pages, images, bots int
 	var bytes int64
 	var avg float64
-	if err := l.db.QueryRow("SELECT COUNT(*), COUNT(DISTINCT ip), COALESCE(SUM(bytes),0), COALESCE(AVG(dur_ms),0) FROM visits "+where, args...).Scan(
-		&total, &uniq, &bytes, &avg); err != nil {
+	if err := l.db.QueryRow(`SELECT COUNT(*), COUNT(DISTINCT ip), COALESCE(SUM(bytes),0), COALESCE(AVG(dur_ms),0),
+		COALESCE(SUM(CASE WHEN path='/' THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN path='/ip.png' OR path='/dual.png' THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(bot),0)
+		FROM visits `+where, args...).Scan(
+		&total, &uniq, &bytes, &avg, &pages, &images, &bots); err != nil {
 		return nil, err
 	}
 	span := end - start
@@ -744,6 +752,8 @@ func (l *visitLog) Stats(start, end int64) (map[string]any, error) {
 			if err := rs.Scan(&s.Name, &s.Count); err != nil {
 				return nil, err
 			}
+			s.K = s.Name
+			s.N = s.Count
 			out = append(out, s)
 		}
 		if out == nil {
@@ -767,17 +777,55 @@ func (l *visitLog) Stats(start, end int64) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	devices, err := tops("device")
+	if err != nil {
+		return nil, err
+	}
+	langs, err := tops("lang")
+	if err != nil {
+		return nil, err
+	}
+	refs, err := tops("referer")
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{
 		"total":         total,
 		"unique_ips":    uniq,
+		"unique_ip":     uniq,
+		"pages":         pages,
+		"images":        images,
+		"bots":          bots,
 		"bytes":         bytes,
 		"avg_ms":        int(avg),
 		"series":        series,
+		"hourly":        series,
+		"countries":     countries,
+		"devices":       devices,
+		"browsers":      browsers,
+		"langs":         langs,
+		"paths":         paths,
+		"orgs":          orgs,
+		"referers":      refs,
 		"top_countries": countries,
 		"top_browsers":  browsers,
 		"top_paths":     paths,
 		"top_orgs":      orgs,
+		"dropped":       0,
 		"from":          start,
 		"to":            end,
 	}, nil
+}
+
+func (l *visitLog) dbBytes() int64 {
+	if l == nil || l.path == "" {
+		return 0
+	}
+	var n int64
+	for _, name := range []string{l.path, l.path + "-wal", l.path + "-shm"} {
+		if st, err := os.Stat(name); err == nil {
+			n += st.Size()
+		}
+	}
+	return n
 }

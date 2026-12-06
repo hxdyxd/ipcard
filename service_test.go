@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -205,9 +206,22 @@ func TestAdminLoginAndStats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer res.Body.Close()
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		t.Fatal(res.Status)
+	}
+	if !strings.Contains(string(body), "大屏") || !strings.Contains(string(body), "折叠") {
+		t.Fatal("admin logs page is missing the dashboard chrome")
+	}
+	login, err := client.Get(ts.URL + "/admin/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginBody, _ := io.ReadAll(login.Body)
+	login.Body.Close()
+	if !strings.Contains(string(loginBody), "管理登录") || !strings.Contains(string(loginBody), ">进入<") {
+		t.Fatal("login page does not match")
 	}
 }
 

@@ -85,7 +85,7 @@ func (s *server) admin(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/admin/api/password" && r.Method == http.MethodPost:
 		s.adminPassword(w, r)
 	case (r.URL.Path == "/admin" || r.URL.Path == "/admin/") && r.Method == http.MethodGet:
-		s.adminPage(w, r, "dash")
+		s.adminPage(w, r, "screen")
 	case r.URL.Path == "/admin/logs" && r.Method == http.MethodGet:
 		s.adminPage(w, r, "logs")
 	case r.URL.Path == "/admin/settings" && r.Method == http.MethodGet:
@@ -99,10 +99,14 @@ func (s *server) adminPage(w http.ResponseWriter, r *http.Request, page string) 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	sess, ok := s.currentSession(r)
 	if !ok {
+		if page != "screen" {
+			http.Redirect(w, r, "/admin/", http.StatusSeeOther)
+			return
+		}
 		_, _ = w.Write([]byte(loginHTML("")))
 		return
 	}
-	_, _ = w.Write(adminHTML(page, sess.CSRF, s.cfg.get()))
+	_, _ = w.Write(adminHTML(page, sess.CSRF))
 }
 
 func (s *server) currentSession(r *http.Request) (session, bool) {
@@ -198,7 +202,7 @@ func (s *server) adminLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: "ipcard_admin", Value: "", Path: "/admin", MaxAge: -1, HttpOnly: true})
-	http.Redirect(w, r, "/admin", http.StatusSeeOther)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *server) adminStats(w http.ResponseWriter, r *http.Request) {
@@ -211,6 +215,12 @@ func (s *server) adminStats(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "查询失败"})
 		return
 	}
+	cfg := s.cfg.get()
+	out["retention_days"] = cfg.RetentionDays
+	out["session_hours"] = cfg.SessionHours
+	out["log_enabled"] = cfg.LogEnabled
+	out["username"] = cfg.Username
+	out["db_bytes"] = s.logs.dbBytes()
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -266,26 +276,22 @@ func (s *server) adminSettings(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := r.ParseForm(); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "参数错误"})
+	var body struct {
+		RetentionDays int  `json:"retention_days"`
+		SessionHours  int  `json:"session_hours"`
+		LogEnabled    bool `json:"log_enabled"`
+	}
+	if !decodeAdminBody(w, r, &body) {
 		return
 	}
-	cfg := s.cfg.get()
-	user := strings.TrimSpace(r.Form.Get("username"))
-	if user == "" || len(user) > 32 || strings.ContainsAny(user, " \t\r\n") {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "用户名不合法"})
-		return
-	}
-	days, err1 := strconv.Atoi(r.Form.Get("retention_days"))
-	hours, err2 := strconv.Atoi(r.Form.Get("session_hours"))
-	if err1 != nil || days < 1 || days > 730 || err2 != nil || hours < 1 || hours > 168 {
+	if body.RetentionDays < 1 || body.RetentionDays > 730 || body.SessionHours < 1 || body.SessionHours > 168 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "保留天数或登录有效期超出范围"})
 		return
 	}
-	cfg.Username = user
-	cfg.RetentionDays = days
-	cfg.SessionHours = hours
-	cfg.LogEnabled = r.Form.Get("log_enabled") == "1" || r.Form.Get("log_enabled") == "on"
+	cfg := s.cfg.get()
+	cfg.RetentionDays = body.RetentionDays
+	cfg.SessionHours = body.SessionHours
+	cfg.LogEnabled = body.LogEnabled
 	if err := s.cfg.save(cfg); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "保存失败"})
 		return
@@ -299,34 +305,82 @@ func (s *server) adminPassword(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := r.ParseForm(); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "参数错误"})
+	var body struct {
+		Current  string `json:"current"`
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if !decodeAdminBody(w, r, &body) {
 		return
 	}
 	cfg := s.cfg.get()
-	current := r.Form.Get("current")
-	next := r.Form.Get("password")
-	confirm := r.Form.Get("confirm")
-	if bcrypt.CompareHashAndPassword([]byte(cfg.PasswordHash), []byte(current)) != nil {
+	if bcrypt.CompareHashAndPassword([]byte(cfg.PasswordHash), []byte(body.Current)) != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "当前密码不正确"})
 		return
 	}
-	if len(next) < 10 || len(next) > 128 || next != confirm {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "新密码至少 10 位，且两次输入要一致"})
+	user := strings.TrimSpace(body.Username)
+	next := body.Password
+	if user == "" && next == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "没有要修改的内容"})
 		return
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(next), bcrypt.DefaultCost)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "保存失败"})
-		return
+	changed := false
+	if user != "" && user != cfg.Username {
+		if !validAdminUser(user) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "账号需为 3-32 位字母、数字、._-"})
+			return
+		}
+		cfg.Username = user
+		changed = true
 	}
-	cfg.PasswordHash = string(hash)
+	if next != "" {
+		if len(next) < 8 || len(next) > 128 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "新密码至少 8 位"})
+			return
+		}
+		hash, err := bcrypt.GenerateFromPassword([]byte(next), bcrypt.DefaultCost)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "保存失败"})
+			return
+		}
+		cfg.PasswordHash = string(hash)
+		changed = true
+	}
 	if err := s.cfg.save(cfg); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "保存失败"})
 		return
 	}
 	s.logs.Audit(clientIPString(r), sess.User, "password", "")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	if changed {
+		if c, err := r.Cookie("ipcard_admin"); err == nil {
+			s.logs.DropSession(c.Value)
+		}
+		http.SetCookie(w, &http.Cookie{Name: "ipcard_admin", Value: "", Path: "/admin", MaxAge: -1, HttpOnly: true})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "relogin": changed})
+}
+
+func decodeAdminBody(w http.ResponseWriter, r *http.Request, dst any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
+	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "参数错误"})
+		return false
+	}
+	return true
+}
+
+func validAdminUser(user string) bool {
+	if len(user) < 3 || len(user) > 32 {
+		return false
+	}
+	for _, c := range user {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '.', c == '_', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func parseFilter(r *http.Request, export bool) logFilter {
@@ -373,6 +427,13 @@ func groupGapParam(r *http.Request) int64 {
 
 func statsWindow(r *http.Request) (int64, int64) {
 	end := time.Now().UnixMilli()
+	if from := parseTimeMS(r.URL.Query().Get("from")); from > 0 {
+		to := parseTimeMS(r.URL.Query().Get("to"))
+		if to <= from {
+			to = end
+		}
+		return from, to + 1
+	}
 	switch r.URL.Query().Get("range") {
 	case "1h":
 		return end - time.Hour.Milliseconds(), end
