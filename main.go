@@ -159,10 +159,15 @@ func main() {
 	}()
 	var tlsSrv *http.Server
 	if certMgr != nil && strings.TrimSpace(*tlsAddr) != "" {
+		// TLSConfig advertises the ACME TLS-ALPN name. A config that only
+		// sets GetCertificate rejects that challenge, and port 80 is not
+		// always the path that can answer the other one.
+		tlsCfg := certMgr.TLSConfig()
+		tlsCfg.MinVersion = tls.VersionTLS12
 		tlsSrv = &http.Server{
 			Addr:              *tlsAddr,
 			Handler:           app.wrap(mux),
-			TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: certMgr.GetCertificate},
+			TLSConfig:         tlsCfg,
 			ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout:       15 * time.Second,
 			WriteTimeout:      30 * time.Second,
