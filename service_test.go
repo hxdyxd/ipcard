@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"image"
+	"image/color"
 	"image/png"
 	"io"
 	"net/http"
@@ -61,6 +63,94 @@ func TestRenderCard(t *testing.T) {
 	if img.Bounds().Dx() != cardW || img.Bounds().Dy() < 400 {
 		t.Fatalf("bounds %v", img.Bounds())
 	}
+}
+
+func TestFullIPv6StaysOneLine(t *testing.T) {
+	if err := loadFonts(); err != nil {
+		t.Fatal(err)
+	}
+	ip := "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+	lines := wrapText(faceIP, ip, float64(cardW)-padX*2)
+	if len(lines) != 1 || lines[0] != ip {
+		t.Fatalf("ipv6 wrapped: %q", lines)
+	}
+	v4 := &Info{IP: "203.0.113.10", Version: 4, Usage: "Example", Registered: "Example", AS: "AS64496", Org: "Documentation"}
+	v6 := &Info{IP: ip, Version: 6, Usage: "Example", Registered: "Example", AS: "AS64496", Org: "Documentation"}
+	b, err := renderCard(v4, v6, langEN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := png.Decode(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	chip, text := amberExtents(img)
+	if chip[2]-chip[0] < 40 || text[2] <= text[0] {
+		t.Fatalf("chip %v text %v", chip, text)
+	}
+	chipMid := (chip[1] + chip[3]) / 2
+	textMid := (text[1] + text[3]) / 2
+	if abs(textMid-chipMid) > 4 {
+		t.Fatalf("badge text is off center: chip %v text %v", chip, text)
+	}
+}
+
+func amberExtents(img image.Image) (chip, text [4]int) {
+	b := img.Bounds()
+	foundChip := false
+	for y := b.Min.Y; y < b.Min.Y+160 && y < b.Max.Y; y++ {
+		for x := b.Min.X + 500; x < b.Max.X; x++ {
+			rr, gg, bb := rgb(img.At(x, y))
+			if rr > 170 && gg > 90 && gg < 220 && bb < 140 && rr > bb+40 {
+				grow(&chip, &foundChip, x, y)
+			}
+		}
+	}
+	if !foundChip {
+		return chip, text
+	}
+	foundText := false
+	for y := chip[1]; y <= chip[3]; y++ {
+		for x := chip[0]; x <= chip[2]; x++ {
+			rr, gg, bb := rgb(img.At(x, y))
+			if rr > 210 && gg > 180 && bb > 120 && rr >= gg && rr > bb {
+				grow(&text, &foundText, x, y)
+			}
+		}
+	}
+	return chip, text
+}
+
+func rgb(c color.Color) (int, int, int) {
+	r, g, b, _ := c.RGBA()
+	return int(r >> 8), int(g >> 8), int(b >> 8)
+}
+
+func grow(box *[4]int, found *bool, x, y int) {
+	if !*found {
+		*box = [4]int{x, y, x, y}
+		*found = true
+		return
+	}
+	if x < box[0] {
+		box[0] = x
+	}
+	if y < box[1] {
+		box[1] = y
+	}
+	if x > box[2] {
+		box[2] = x
+	}
+	if y > box[3] {
+		box[3] = y
+	}
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
 }
 
 func TestClientIPTrustsCloudflareOnly(t *testing.T) {

@@ -39,6 +39,7 @@ var (
 	colChipV6 = color.RGBA{18, 58, 96, 255}
 
 	faceTitle font.Face
+	faceHead  font.Face
 	faceLabel font.Face
 	faceValue font.Face
 	faceIP    font.Face
@@ -53,27 +54,32 @@ var (
 
 func loadFonts() error {
 	fontsOnce.Do(func() {
-		faceTitle, fontsErr = makeFace(fontSans, 32)
+		faceTitle, fontsErr = makeFace(fontSans, 36)
 		if fontsErr != nil {
 			return
 		}
-		faceLabel, fontsErr = makeFace(fontSans, 20)
+		faceHead, fontsErr = makeFace(fontSans, 26)
 		if fontsErr != nil {
 			return
 		}
-		faceValue, fontsErr = makeFace(fontSans, 22)
+		faceLabel, fontsErr = makeFace(fontSans, 24)
 		if fontsErr != nil {
 			return
 		}
-		faceFoot, fontsErr = makeFace(fontSans, 18)
+		faceValue, fontsErr = makeFace(fontSans, 28)
 		if fontsErr != nil {
 			return
 		}
-		faceChip, fontsErr = makeFace(fontSans, 18)
+		faceFoot, fontsErr = makeFace(fontSans, 20)
 		if fontsErr != nil {
 			return
 		}
-		faceIP, fontsErr = makeFace(fontMono, 28)
+		faceChip, fontsErr = makeFace(fontSans, 22)
+		if fontsErr != nil {
+			return
+		}
+		// 30 is the largest mono size that keeps a full 39-character IPv6 on one line.
+		faceIP, fontsErr = makeFace(fontMono, 30)
 		if fontsErr != nil {
 			return
 		}
@@ -186,23 +192,25 @@ func labelsWidth(lg lang) float64 {
 }
 
 func buildItems(blocks []block, chips []string, lg lang, labelW float64) []item {
-	items := []item{{k: kTitle, a: tr(lg, "title"), lines: chips, h: 78}}
+	items := []item{{k: kTitle, a: tr(lg, "title"), lines: chips, h: 76}}
 	items = append(items, item{k: kRule, h: 18})
 	ipW := float64(cardW) - padX*2
 	for i, b := range blocks {
 		if i > 0 {
 			items = append(items, item{k: kGap, h: 18})
 		}
-		items = append(items, item{k: kHead, a: b.title, col: b.accent, h: 36})
+		items = append(items, item{k: kHead, a: b.title, col: b.accent, h: 42})
 		if b.missing {
-			items = append(items, item{k: kMiss, a: tr(lg, "missing"), h: 48})
+			items = append(items, item{k: kMiss, a: tr(lg, "missing"), h: 52})
 			continue
 		}
-		for _, line := range wrapText(faceIP, b.ip, ipW) {
-			items = append(items, item{k: kIP, a: line, h: 36})
-		}
+		items = append(items, item{k: kIP, a: b.ip, h: 44})
 		for _, row := range b.rows {
-			lines := wrapText(faceValue, row[1], ipW-labelW)
+			face := faceValue
+			if row[0] == "ASN" {
+				face = faceIP
+			}
+			lines := wrapText(face, row[1], ipW-labelW)
 			if len(lines) == 0 {
 				lines = []string{""}
 			}
@@ -211,7 +219,7 @@ func buildItems(blocks []block, chips []string, lg lang, labelW float64) []item 
 				if n == 0 {
 					label = row[0]
 				}
-				items = append(items, item{k: kRow, a: label, b: line, h: 32})
+				items = append(items, item{k: kRow, a: label, b: line, h: 42})
 			}
 		}
 	}
@@ -265,7 +273,7 @@ func renderCard(v4, v6 *Info, lg lang) ([]byte, error) {
 			dc.DrawStringAnchored(it.a, padX, y+it.h*0.55, 0, 0.5)
 			drawChipStack(dc, it.lines, y, it.h)
 		case kHead:
-			dc.SetFontFace(faceChip)
+			dc.SetFontFace(faceHead)
 			dc.SetColor(it.col)
 			dc.DrawStringAnchored(it.a, padX, y+it.h*0.55, 0, 0.5)
 		case kIP:
@@ -279,7 +287,11 @@ func renderCard(v4, v6 *Info, lg lang) ([]byte, error) {
 				dc.SetColor(colLabel)
 				dc.DrawStringAnchored(it.a, padX, base, 0, 0.5)
 			}
-			dc.SetFontFace(faceValue)
+			if it.a == "ASN" {
+				dc.SetFontFace(faceIP)
+			} else {
+				dc.SetFontFace(faceValue)
+			}
 			dc.SetColor(colValue)
 			dc.DrawStringAnchored(it.b, padX+lw, base, 0, 0.5)
 		case kMiss:
@@ -322,19 +334,23 @@ func drawChipStack(dc *gg.Context, labels []string, y, h float64) {
 		return
 	}
 	dc.SetFontFace(faceChip)
-	gap := 8.0
-	chipH := 32.0
-	total := float64(len(labels))*chipH + float64(len(labels)-1)*gap
-	top := y + (h-total)/2
-	if top < y {
-		top = y
-	}
-	for _, label := range labels {
+	gap := 10.0
+	chipH := 40.0
+	widths := make([]float64, len(labels))
+	total := 0.0
+	for i, label := range labels {
 		tw, _ := dc.MeasureString(label)
-		cw := tw + 28
-		x := float64(cardW) - padX - cw
-		drawChip(dc, label, x, top, cw, chipH)
-		top += chipH + gap
+		widths[i] = tw + 36
+		total += widths[i]
+	}
+	if len(labels) > 1 {
+		total += gap * float64(len(labels)-1)
+	}
+	x := float64(cardW) - padX - total
+	top := y + (h-chipH)/2
+	for i, label := range labels {
+		drawChip(dc, label, x, top, widths[i], chipH)
+		x += widths[i] + gap
 	}
 }
 
@@ -344,11 +360,12 @@ func drawChip(dc *gg.Context, label string, x, y, w, h float64) {
 	dc.SetColor(fill)
 	dc.FillPreserve()
 	dc.SetColor(border)
-	dc.SetLineWidth(1.8)
+	dc.SetLineWidth(2.2)
 	dc.Stroke()
 	dc.SetFontFace(faceChip)
 	dc.SetColor(text)
-	dc.DrawStringAnchored(label, x+w/2, y+h/2, 0.5, 0.5)
+	// Noto's em box sits below the Latin capitals. 0.5 plants "IPv4" on the pill's lower edge.
+	dc.DrawStringAnchored(label, x+w/2, y+h/2, 0.5, 0.36)
 }
 
 func chipColors(label string) (fill, border, text color.RGBA) {
