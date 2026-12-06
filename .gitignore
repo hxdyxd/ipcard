@@ -1,0 +1,10 @@
+/ipcard
+/data/
+*.mmdb
+*.db
+*.db-wal
+*.db-shm
+config.json
+certs/
+*.pem
+*.key

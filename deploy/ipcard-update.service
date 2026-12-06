@@ -1,0 +1,6 @@
+[Unit]
+Description=Refresh ipcard GeoLite2 databases
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ipcard/update-db.sh
