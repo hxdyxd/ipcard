@@ -142,3 +142,7 @@ CGO_ENABLED=0 go test ./...
 - `*.mmdb`
 
 公开仓库前确认工作区里没有 `config.json`、证书和 `.mmdb`。管理员密码只出现在服务器本机的启动日志里。
+
+## 许可证
+
+本项目采用 MIT + NO CLAUDE License（MITNC-1.0），见 [LICENSE](LICENSE)。
